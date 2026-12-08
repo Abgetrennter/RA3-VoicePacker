@@ -37,11 +37,11 @@ public sealed class RepackAndValidationTests : IDisposable
     }
 
     [Theory]
-    [InlineData("fnn_3.1", "zz_fnn_3_1")]
-    [InlineData("zz_existing", "zz_existing")]
-    [InlineData("", "zz_voicepack")]
-    [InlineData("mod", "zz_voicepack")]
-    public void StreamNameValidator_SuggestSuffix_DefaultsToLexicographicYieldPrefix(string input, string expectedSuffix)
+    [InlineData("fnn_3.1", "00_fnn_3_1")]
+    [InlineData("00_existing", "00_existing")]
+    [InlineData("", "00_voicepack")]
+    [InlineData("mod", "00_voicepack")]
+    public void StreamNameValidator_SuggestSuffix_DefaultsToEarlyClaimPrefix(string input, string expectedSuffix)
     {
         Assert.Equal(expectedSuffix, StreamNameValidator.SuggestSuffix(input));
     }
@@ -90,20 +90,20 @@ public sealed class RepackAndValidationTests : IDisposable
         Assert.Single(report.EmptyStubStreams);
         Assert.Contains(@"data\mod.str", report.DroppedOtherFiles);
 
-        var result = BigRepacker.Repack(new BigRepackRequest(inBig, outBig, "zz_clean_test"));
+        var result = BigRepacker.Repack(new BigRepackRequest(inBig, outBig, "00_clean_test"));
         Assert.Equal(5, result.OutputEntryCount);
         Assert.Equal(4, result.DroppedStubFileCount);
         Assert.Equal(2, result.StrippedReferenceCount);
         Assert.Equal(1, result.StrippedNonAudioAssetCount);
-        Assert.Equal(["mapmetadata_zz_clean_test"], result.OutputStreamNames);
+        Assert.Equal(["mapmetadata_00_clean_test"], result.OutputStreamNames);
 
         using var outFs = File.OpenRead(outBig);
         var outEntries = BigArchive.ReadEntries(outFs);
         Assert.DoesNotContain(outEntries, e => e.Path.StartsWith(@"data\mod.", StringComparison.OrdinalIgnoreCase));
-        Assert.Contains(outEntries, e => e.Path.Equals(@"data\additionalmaps\mapmetadata_zz_clean_test\cdata\166b084d.53c81e47.00000001.00000002.cdata", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(outEntries, e => e.Path.Equals(@"data\additionalmaps\mapmetadata_00_clean_test\cdata\166b084d.53c81e47.00000001.00000002.cdata", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(outEntries, e => e.Path.Contains("844d7b9f", StringComparison.OrdinalIgnoreCase));
 
-        var outManifestEntry = outEntries.Single(e => e.Path.Equals(@"data\additionalmaps\mapmetadata_zz_clean_test.manifest", StringComparison.OrdinalIgnoreCase));
+        var outManifestEntry = outEntries.Single(e => e.Path.Equals(@"data\additionalmaps\mapmetadata_00_clean_test.manifest", StringComparison.OrdinalIgnoreCase));
         var parsedOut = ManifestBinary.Parse(BigArchive.ReadEntryBytes(outFs, outManifestEntry));
         Assert.Equal(0u, parsedOut.Header.ReferencedManifestNameBufferSize);
         Assert.Empty(parsedOut.ReferencedManifests);

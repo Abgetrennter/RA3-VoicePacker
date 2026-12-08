@@ -174,9 +174,9 @@
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="专属流名称" VerticalAlignment="Center" />
                             <TextBlock Grid.Column="1" Text="mapmetadata_" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" Margin="0,0,2,0" />
-                            <TextBox x:Name="RepackSuffixBox" Grid.Column="2" ToolTip="仅限英文、数字和下划线，禁用 mod/global 等保留名；zz_ 前缀会在字典序中礼让 Mod 自带配置" />
+                            <TextBox x:Name="RepackSuffixBox" Grid.Column="2" ToolTip="仅限英文、数字和下划线，禁用 mod/global 等保留名；00_ 前缀确保纯 AudioFile 在 AdditionalMaps 中先载占位" />
                             <TextBlock Grid.Column="3"
-                                       Text="（唯一名称，zz_ 前缀可避免与 Mod 自带 EVA 抢跑冲突）"
+                                       Text="（唯一名称，00_ 前缀确保纯 AudioFile 先载占位）"
                                        Foreground="{StaticResource TextMutedBrush}"
                                        VerticalAlignment="Center"
                                        Margin="8,0,0,0" />
@@ -319,7 +319,7 @@
                             <ComboBoxItem Content="全部单声道 (48kHz 1ch)" />
                         </ComboBox>
                         <TextBlock Grid.Column="3" Text="专属流名称  mapmetadata_" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" Margin="0,0,2,0" />
-                        <TextBox x:Name="BuildSuffixBox" Grid.Column="5" Text="zz_custom_voice" />
+                        <TextBox x:Name="BuildSuffixBox" Grid.Column="5" Text="00_custom_voice" />
                     </Grid>
 
                     <!-- Output BIG -->

@@ -432,8 +432,8 @@ def suggest_suffix(raw: str) -> str:
         cleaned = cleaned[len("mapmetadata_"):].strip("_")
     if not cleaned or cleaned in RESERVED_SUFFIXES:
         cleaned = "voicepack"
-    if not cleaned.startswith("zz_"):
-        cleaned = "zz_" + cleaned
+    if not cleaned.startswith("00_"):
+        cleaned = "00_" + cleaned
     return cleaned[:40].rstrip("_")
 
 
