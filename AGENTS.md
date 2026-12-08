@@ -16,7 +16,7 @@ RA3-VoicePacker 是面向《红色警戒3》（1.12 单机离线）的轻量化�
 
 ## 目录结构
 
-- `src/RA3VoicePacker.Core/`：RefPack 解压、BIG4 读写、v6 `.manifest` 解析与引用剥离、音频转码、`BigRepacker`、`SdkVoiceBuilder`、`SkudefHelper`
+- `src/RA3VoicePacker.Core/`：RefPack 解压、BIG4 读写、v6 `.manifest` 解析与引用剥离、音频转码、`BigRepacker`、`SdkVoiceBuilder`、`SkudefHelper`（定位游戏根目录与注册表语言对应的 `1.12 .skudef` 并备份打入）
 - `src/RA3VoicePacker.App/`：WPF `.NET 8` 轻量化双功能桌面界面
 - `tests/RA3VoicePacker.Tests/`：xUnit 单元测试（覆盖二进制格式、剥离逻辑、校验门禁与构建管线）
 - `.agents/skills/ra3-voice-packer/`：可独立分发的自包含 Agent Skill（`SKILL.md` + 零依赖 Python CLI + `references/eva-ids.csv`），与 Core 共享同一套引擎防呆规则

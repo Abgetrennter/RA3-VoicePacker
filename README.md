@@ -11,7 +11,7 @@
 - 自动检测清单版本（仅支持 1.12 v6）与资产类型（拦截含 `GameObject`/界面等非语音资产的非纯语音包）；
 - 自动剔除导致吞掉主 Mod 的 0 资产空壳 `data\mod.*` / `mod_l.*` / `mod_m.*` 以及易冲突的 `mod.str`；
 - 自动剥离 `ReferencedManifestNameBuffer`（防止 AdditionalMaps 阶段提前占位 `global.manifest` 触发 `0x0061D671` 启动闪退）；
-- 自动将流与 `cdata\` 重命名为独一无二的 `mapmetadata_<专属名>`，并可一键挂载到目标 Mod 的 `.skudef`（自动备份 `.bak`）。
+- 自动将流与 `cdata\` 重命名为独一无二的 `mapmetadata_<专属名>`，并按 Windows 注册表语言自动定位、备份（`.bak`）并写入对应的游戏根目录 `RA3_<语言>_1.12.SkuDef`（同时作用于原版与所有 Mod）。
 
 ### 2. 从音频目录自编译（需自备官方 Mod SDK）
 将自己的 `.wav` / `.mp3` / `.m4a` / `.wma` / `.aac` 音频编译打包为干净的免冲突 `.big`：
@@ -24,13 +24,15 @@
 
 ## 如何在游戏中启用生成的语音包
 
-如果生成时没有勾选“自动写入目标 Mod 的 `.skudef`”，只需手动打开目标 Mod 的 `.skudef` 文件（通常位于 `我的文档\Red Alert 3\Mods\<Mod名>\`），在 `mod-game` 之后加入一行即可：
+在界面顶部定位 **RA3 1.12 游戏根目录**（支持从注册表自动识别）并保持勾选“自动备份并写入 1.12 `.skudef`（`.bak`）”即可：工具会根据注册表中的游戏语言自动找到对应的 `RA3_<语言>_1.12.SkuDef`，首次写入自动生成 `.bak` 备份，并在游戏链挂载前插入 `add-big <语音包路径>`。
+
+如果生成时取消了自动写入，可手动在游戏根目录对应的 `RA3_<语言>_1.12.SkuDef` 中 `set-exe` 之后（首个 `add-big` / `add-config` 之前）加入一行即可：
 
 ```text
-add-big 你的语音包文件名.big
+add-big Data\你的语音包文件名.big
 ```
 
-（将 `.big` 文件放在该 `.skudef` 同级目录，然后照常启动该 Mod。）
+（建议将 `.big` 文件放到游戏根目录 `Data\` 下，使用纯英文文件名。）
 
 ## 面向 AI 用户的独立 Skill 包（免打开界面）
 
@@ -42,7 +44,7 @@ add-big 你的语音包文件名.big
   - `scripts/ra3_voice_packer.py`：纯 Python 3 标准库 CLI（支持 `inspect` / `repack` / `scan` / `build` / `export-template` / `attach-skudef`；转码非 48kHz WAV 或 MP3 时调用 `ffmpeg`）
   - `references/eva-ids.csv`：332 条核验过的 RA3 1.12 三阵营常用 EVA 副官中英对照表
 
-用法：将 `.agents/skills/ra3-voice-packer/` 整个目录复制到你的 AI 工具技能目录（或直接在本仓库下对话），直接告诉 AI “帮我把这个 `.big` 改造成免冲突语音包”或“把这个目录的音频打包成语音包挂到目标 Mod 的 `.skudef`”即可。
+用法：将 `.agents/skills/ra3-voice-packer/` 整个目录复制到你的 AI 工具技能目录（或直接在本仓库下对话），直接告诉 AI “帮我把这个 `.big` 改造成免冲突语音包并按游戏目录写进 1.12 配置”或“把这个目录的音频打包成语音包写入我的 RA3 游戏目录”即可。
 
 ## 构建与发布
 

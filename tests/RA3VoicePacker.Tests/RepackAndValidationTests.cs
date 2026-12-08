@@ -144,6 +144,7 @@ public sealed class RepackAndValidationTests : IDisposable
         var first = SkudefHelper.AttachBig(skudef, big);
         Assert.True(first.Modified);
         Assert.Equal("add-big MyVoice.big", first.AddedLine);
+        Assert.Null(first.Warning);
         Assert.True(File.Exists(skudef + ".bak"));
 
         string[] lines = File.ReadAllLines(skudef);
@@ -152,5 +153,119 @@ public sealed class RepackAndValidationTests : IDisposable
         var second = SkudefHelper.AttachBig(skudef, big);
         Assert.False(second.Modified);
         Assert.Equal(3, File.ReadAllLines(skudef).Length);
+    }
+
+    [Theory]
+    [InlineData("chinese_t", "chinese_t")]
+    [InlineData("Chinese (Traditional)", "chinese_t")]
+    [InlineData("zh-TW", "chinese_t")]
+    [InlineData("chinese_s", "chinese_s")]
+    [InlineData("Chinese (Simplified)", "chinese_s")]
+    [InlineData("zh_CN", "chinese_s")]
+    [InlineData("English (US)", "english")]
+    [InlineData("en-US", "english")]
+    [InlineData("Russian", "russian")]
+    [InlineData("ru_RU", "russian")]
+    [InlineData("  ", null)]
+    [InlineData(null, null)]
+    public void SkudefHelper_NormalizeLanguageCode_MapsCommonVariants(string? raw, string? expected)
+    {
+        Assert.Equal(expected, SkudefHelper.NormalizeLanguageCode(raw));
+    }
+
+    [Fact]
+    public void SkudefHelper_ResolveGame112Skudef_HandlesExactNormalizedMissingAndIgnoresBak()
+    {
+        string emptyDir = Path.Combine(_tempDir, "empty_game");
+        Directory.CreateDirectory(emptyDir);
+        File.WriteAllText(Path.Combine(emptyDir, "ra3_english_1.0.SkuDef"), "set-exe Data\\ra3_1.0.game\n");
+        var no112 = SkudefHelper.ResolveGame112Skudef(emptyDir, new RegistryLanguageInfo("english", "english", "test"));
+        Assert.False(no112.IsValidGameDirectory);
+        Assert.False(no112.MatchedRegistryLanguage);
+
+        string gameDir = Path.Combine(_tempDir, "ra3_game");
+        Directory.CreateDirectory(gameDir);
+        string zhtSku = Path.Combine(gameDir, "RA3_chinese_t_1.12.SkuDef");
+        string engSku = Path.Combine(gameDir, "RA3_english_1.12.SkuDef");
+        File.WriteAllLines(zhtSku, ["set-exe Data\\RA3_1.12.game", "add-big Data\\Maps12.big", "add-config RA3_chinese_t_1.11.SkuDef"]);
+        File.WriteAllLines(engSku, ["add-config RA3_english_1.11.SkuDef", "set-exe Data\\RA3_1.12.game"]);
+        // Backup files must never be parsed as language candidates
+        File.WriteAllText(Path.Combine(gameDir, "RA3_russian_1.12.SkuDef.bak"), "set-exe Data\\RA3_1.12.game\n");
+
+        var exact = SkudefHelper.ResolveGame112Skudef(gameDir, new RegistryLanguageInfo("chinese_t", "chinese_t", "HKCU"));
+        Assert.True(exact.IsValidGameDirectory);
+        Assert.True(exact.MatchedRegistryLanguage);
+        Assert.Equal(Path.GetFullPath(zhtSku), exact.SelectedSkudefPath);
+        Assert.Equal(2, exact.AvailableSkudefs.Count);
+        Assert.DoesNotContain(exact.AvailableSkudefs, c => c.FileName.EndsWith(".bak", StringComparison.OrdinalIgnoreCase));
+
+        var normalized = SkudefHelper.ResolveGame112Skudef(gameDir, new RegistryLanguageInfo("English (US)", "english", "HKLM(32)"));
+        Assert.True(normalized.IsValidGameDirectory);
+        Assert.True(normalized.MatchedRegistryLanguage);
+        Assert.Equal(Path.GetFullPath(engSku), normalized.SelectedSkudefPath);
+
+        var missingLang = SkudefHelper.ResolveGame112Skudef(gameDir, new RegistryLanguageInfo("Russian", "russian", "HKLM(32)"));
+        Assert.True(missingLang.IsValidGameDirectory);
+        Assert.False(missingLang.MatchedRegistryLanguage);
+        Assert.Null(missingLang.SelectedSkudefPath);
+        Assert.Equal(2, missingLang.AvailableSkudefs.Count);
+
+        var noRegistry = SkudefHelper.ResolveGame112Skudef(gameDir, new RegistryLanguageInfo(null, null, null));
+        Assert.True(noRegistry.IsValidGameDirectory);
+        Assert.False(noRegistry.MatchedRegistryLanguage);
+        Assert.Null(noRegistry.SelectedSkudefPath);
+    }
+
+    [Fact]
+    public void SkudefHelper_AttachBigTo112Skudefs_InsertsBeforeAddBigOrAddConfigWithBackupAndWarnings()
+    {
+        string gameDir = Path.Combine(_tempDir, "ra3_attach");
+        string dataDir = Path.Combine(gameDir, "Data");
+        Directory.CreateDirectory(dataDir);
+
+        string zhtSku = Path.Combine(gameDir, "RA3_chinese_t_1.12.SkuDef");
+        string engSku = Path.Combine(gameDir, "RA3_english_1.12.SkuDef");
+        File.WriteAllLines(zhtSku, ["set-exe Data\\RA3_1.12.game", "add-big Data\\Evil_EVA_EN.big", "add-config RA3_chinese_t_1.11.SkuDef"]);
+        File.WriteAllLines(engSku, ["add-config RA3_english_1.11.SkuDef", "set-exe Data\\RA3_1.12.game", "add-big Data\\Maps12.big"]);
+
+        string voiceBig = Path.Combine(dataDir, "MyVoice.big");
+        File.WriteAllBytes(voiceBig, [1, 2, 3]);
+
+        // Set-exe first template: inserts after set-exe and before existing add-big
+        var zhtRes = SkudefHelper.AttachBigToGameDirectory(
+            gameDir,
+            voiceBig,
+            new RegistryLanguageInfo("chinese_t", "chinese_t", "HKCU"));
+        Assert.True(zhtRes.Modified);
+        Assert.Equal(@"add-big Data\MyVoice.big", zhtRes.AddedLine);
+        Assert.Null(zhtRes.Warning);
+        Assert.True(File.Exists(zhtSku + ".bak"));
+        Assert.Equal(
+            ["set-exe Data\\RA3_1.12.game", @"add-big Data\MyVoice.big", "add-big Data\\Evil_EVA_EN.big", "add-config RA3_chinese_t_1.11.SkuDef"],
+            File.ReadAllLines(zhtSku));
+
+        // Idempotent on second call (also tolerate forward slash)
+        var zhtResAgain = SkudefHelper.AttachBigToGameDirectory(
+            gameDir,
+            voiceBig,
+            new RegistryLanguageInfo("Chinese (Traditional)", "chinese_t", "HKLM(32)"));
+        Assert.False(zhtResAgain.Modified);
+
+        // add-config first template: inserts before add-config at index 0
+        var engRes = SkudefHelper.AttachBigToGameDirectory(
+            gameDir,
+            voiceBig,
+            new RegistryLanguageInfo("English (US)", "english", "HKLM(32)"));
+        Assert.True(engRes.Modified);
+        Assert.Equal(
+            [@"add-big Data\MyVoice.big", "add-config RA3_english_1.11.SkuDef", "set-exe Data\\RA3_1.12.game", "add-big Data\\Maps12.big"],
+            File.ReadAllLines(engSku));
+
+        // Non-ASCII filename emits compatibility warning
+        string cnBig = Path.Combine(dataDir, "中文语音.big");
+        File.WriteAllBytes(cnBig, [1]);
+        var warnRes = SkudefHelper.AttachBig(engSku, cnBig);
+        Assert.True(warnRes.Modified);
+        Assert.NotNull(warnRes.Warning);
     }
 }

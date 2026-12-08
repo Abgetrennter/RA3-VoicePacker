@@ -703,6 +703,188 @@ def build_from_audio_folder(
 
 # ==================== Skudef Helper & Template Export ====================
 
+GAME_REGISTRY_SUBKEY = r"Software\Electronic Arts\Electronic Arts\Red Alert 3"
+LANGUAGE_NORMALIZATION_MAP: Dict[str, str] = {
+    "english": "english",
+    "english (us)": "english",
+    "english (uk)": "english",
+    "en_us": "english",
+    "en-us": "english",
+    "en_gb": "english",
+    "en-gb": "english",
+    "en": "english",
+    "chinese_t": "chinese_t",
+    "chinese (traditional)": "chinese_t",
+    "traditional chinese": "chinese_t",
+    "zh_tw": "chinese_t",
+    "zh-tw": "chinese_t",
+    "zh_hk": "chinese_t",
+    "zh-hk": "chinese_t",
+    "chinese_s": "chinese_s",
+    "chinese (simplified)": "chinese_s",
+    "simplified chinese": "chinese_s",
+    "zh_cn": "chinese_s",
+    "zh-cn": "chinese_s",
+    "russian": "russian",
+    "ru_ru": "russian",
+    "ru-ru": "russian",
+    "ru": "russian",
+    "german": "german",
+    "de_de": "german",
+    "de-de": "german",
+    "de": "german",
+    "french": "french",
+    "fr_fr": "french",
+    "fr-fr": "french",
+    "fr": "french",
+    "spanish": "spanish",
+    "es_es": "spanish",
+    "es-es": "spanish",
+    "es": "spanish",
+    "italian": "italian",
+    "it_it": "italian",
+    "it-it": "italian",
+    "it": "italian",
+    "japanese": "japanese",
+    "ja_jp": "japanese",
+    "ja-jp": "japanese",
+    "ja": "japanese",
+    "korean": "korean",
+    "ko_kr": "korean",
+    "ko-kr": "korean",
+    "ko": "korean",
+    "polish": "polish",
+    "pl_pl": "polish",
+    "pl-pl": "polish",
+    "pl": "polish",
+    "czech": "czech",
+    "cs_cz": "czech",
+    "cs-cz": "czech",
+    "hungarian": "hungarian",
+    "hu_hu": "hungarian",
+    "hu-hu": "hungarian",
+    "thai": "thai",
+    "th_th": "thai",
+    "th-th": "thai",
+}
+
+
+def normalize_language_code(raw_language: Optional[str]) -> Optional[str]:
+    if not raw_language or not raw_language.strip():
+        return None
+    cleaned = raw_language.strip()
+    return LANGUAGE_NORMALIZATION_MAP.get(cleaned.lower(), cleaned.lower())
+
+
+def _try_read_winreg_str(hive: int, subkey: str, value_name: str, extra_flags: int = 0) -> Optional[str]:
+    if os.name != "nt":
+        return None
+    try:
+        import winreg
+        with winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ | extra_flags) as k:
+            val, _ = winreg.QueryValueEx(k, value_name)
+            return val if isinstance(val, str) else None
+    except OSError:
+        return None
+
+
+def read_registry_language() -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    if os.name != "nt":
+        return None, None, None
+    import winreg
+
+    probes = [
+        (winreg.HKEY_CURRENT_USER, 0, "Language", r"HKCU\...\Red Alert 3\Language"),
+        (winreg.HKEY_LOCAL_MACHINE, getattr(winreg, "KEY_WOW64_32KEY", 0), "Language", r"HKLM(32)\...\Red Alert 3\Language"),
+        (winreg.HKEY_LOCAL_MACHINE, getattr(winreg, "KEY_WOW64_64KEY", 0), "Language", r"HKLM(64)\...\Red Alert 3\Language"),
+        (winreg.HKEY_LOCAL_MACHINE, getattr(winreg, "KEY_WOW64_32KEY", 0), "Locale", r"HKLM(32)\...\Red Alert 3\Locale"),
+        (winreg.HKEY_LOCAL_MACHINE, getattr(winreg, "KEY_WOW64_64KEY", 0), "Locale", r"HKLM(64)\...\Red Alert 3\Locale"),
+    ]
+    for hive, flags, name, src in probes:
+        raw = _try_read_winreg_str(hive, GAME_REGISTRY_SUBKEY, name, flags)
+        if raw and raw.strip():
+            cleaned = raw.strip()
+            return cleaned, normalize_language_code(cleaned), src
+    return None, None, None
+
+
+def scan_112_skudefs(game_dir: Path) -> List[Tuple[str, Path]]:
+    if not game_dir.is_dir():
+        return []
+    priority = {"chinese_t": 0, "chinese_s": 1, "english": 2}
+    found: List[Tuple[str, Path]] = []
+    for p in game_dir.iterdir():
+        if not p.is_file():
+            continue
+        low = p.name.lower()
+        if low.startswith("ra3_") and low.endswith("_1.12.skudef") and len(p.name) > len("RA3__1.12.SkuDef"):
+            lang = p.name[4:-len("_1.12.SkuDef")]
+            if lang:
+                found.append((lang, p.resolve()))
+    found.sort(key=lambda item: (priority.get(item[0].lower(), 3), item[0].lower()))
+    return found
+
+
+def detect_game_dir_from_registry() -> Optional[Path]:
+    if os.name != "nt":
+        return None
+    import winreg
+
+    for hive, flags in (
+        (winreg.HKEY_LOCAL_MACHINE, getattr(winreg, "KEY_WOW64_32KEY", 0)),
+        (winreg.HKEY_LOCAL_MACHINE, getattr(winreg, "KEY_WOW64_64KEY", 0)),
+        (winreg.HKEY_CURRENT_USER, 0),
+    ):
+        raw = _try_read_winreg_str(hive, GAME_REGISTRY_SUBKEY, "Install Dir", flags)
+        if not raw or not raw.strip():
+            continue
+        candidate = Path(raw.strip().strip('"').rstrip("\\/"))
+        if candidate.is_dir() and scan_112_skudefs(candidate):
+            return candidate.resolve()
+    return None
+
+
+def resolve_game_112_skudef(
+    game_dir: Path,
+    registry_override: Optional[Tuple[Optional[str], Optional[str], Optional[str]]] = None,
+) -> dict:
+    game_dir = game_dir.resolve()
+    raw_lang, norm_lang, source = registry_override if registry_override is not None else read_registry_language()
+    candidates = scan_112_skudefs(game_dir)
+    if not candidates:
+        raise FileNotFoundError(f"No RA3_*_1.12.SkuDef found in game root: {game_dir}")
+
+    matched: Optional[Tuple[str, Path]] = None
+    for probe in (raw_lang, norm_lang):
+        if not probe:
+            continue
+        for lang, path in candidates:
+            if lang.lower() == probe.lower():
+                matched = (lang, path)
+                break
+        if matched is not None:
+            break
+
+    if matched is None:
+        avail = ", ".join(p.name for _, p in candidates)
+        raise ValueError(
+            f"Could not match registry language ({raw_lang!r} from {source or 'registry'}) "
+            f"to any 1.12 SkuDef in {game_dir}. Available: {avail}"
+        )
+
+    return {
+        "language_code": matched[0],
+        "skudef_path": matched[1],
+        "registry_raw": raw_lang,
+        "registry_source": source,
+    }
+
+
+def _starts_with_directive(trimmed_line: str, directive: str) -> bool:
+    low = trimmed_line.lower()
+    return low.startswith(directive) and len(trimmed_line) > len(directive) and trimmed_line[len(directive)].isspace()
+
+
 def attach_skudef(skudef_path: Path, big_path: Path) -> str:
     skudef_path = skudef_path.resolve()
     big_path = big_path.resolve()
@@ -712,28 +894,61 @@ def attach_skudef(skudef_path: Path, big_path: Path) -> str:
     sdir = skudef_path.parent
     if big_path.parent == sdir:
         big_ref = big_path.name
-    elif str(big_path).lower().startswith(str(sdir).lower() + os.sep):
-        big_ref = str(big_path.relative_to(sdir))
+    elif str(big_path).lower().startswith(str(sdir).rstrip("\\/").lower() + os.sep):
+        big_ref = str(big_path.relative_to(sdir)).replace("/", "\\")
     else:
         big_ref = str(big_path)
 
     line_to_add = f"add-big {big_ref}"
+    norm_ref = big_ref.replace("/", "\\").lower()
     lines = skudef_path.read_text(encoding="utf-8").splitlines()
-    if any(l.strip().lower() == line_to_add.lower() for l in lines):
-        return f"Already present: '{line_to_add}' in {skudef_path.name}."
+    for l in lines:
+        trimmed = l.strip()
+        if _starts_with_directive(trimmed, "add-big"):
+            existing_val = trimmed[len("add-big"):].strip().replace("/", "\\").lower()
+            if existing_val == norm_ref:
+                return f"Already present: '{line_to_add}' in {skudef_path.name}."
 
     bak = Path(str(skudef_path) + ".bak")
+    created_bak = False
     if not bak.exists():
         shutil.copy2(skudef_path, bak)
+        created_bak = True
 
-    insert_idx = 0
+    insert_idx: Optional[int] = None
     for i, l in enumerate(lines):
-        if l.strip().lower().startswith("mod-game"):
-            insert_idx = i + 1
+        t = l.lstrip()
+        if _starts_with_directive(t, "add-big") or _starts_with_directive(t, "add-config"):
+            insert_idx = i
             break
+
+    if insert_idx is None:
+        after_header = -1
+        for i, l in enumerate(lines):
+            t = l.lstrip()
+            if _starts_with_directive(t, "set-exe") or _starts_with_directive(t, "mod-game"):
+                after_header = i + 1
+        insert_idx = after_header if after_header >= 0 else len(lines)
+
     lines.insert(insert_idx, line_to_add)
     skudef_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return f"Added '{line_to_add}' to {skudef_path.name} (backup: {bak.name})."
+
+    warn = ""
+    if any(ord(c) > 127 for c in big_ref) or len(big_ref.encode("utf-8")) > 240:
+        warn = " [Warning: non-ASCII or >240-byte path; placing an ASCII-named .big inside Data\\ is recommended for RA3 1.12]"
+
+    bak_note = f"backup: {bak.name}" if created_bak else "kept existing .bak"
+    return f"Added '{line_to_add}' to {skudef_path.name} ({bak_note}).{warn}"
+
+
+def attach_game_skudef(
+    game_dir: Path,
+    big_path: Path,
+    registry_override: Optional[Tuple[Optional[str], Optional[str], Optional[str]]] = None,
+) -> str:
+    resolved = resolve_game_112_skudef(game_dir, registry_override)
+    msg = attach_skudef(resolved["skudef_path"], big_path)
+    return f"[Lang={resolved['language_code']} via {resolved['registry_source'] or 'registry'}] {msg}"
 
 
 def export_template(output_csv: Path, catalog: EvaCatalog) -> int:
@@ -761,7 +976,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_rep.add_argument("input_big", type=Path)
     p_rep.add_argument("-o", "--output", type=Path, required=True)
     p_rep.add_argument("--suffix", type=str, default=None)
-    p_rep.add_argument("--skudef", type=Path, default=None)
+    p_rep.add_argument("--game-dir", type=Path, default=None, help="RA3 1.12 root dir (auto-selects RA3_<lang>_1.12.SkuDef via registry)")
+    p_rep.add_argument("--skudef", type=Path, default=None, help="Explicit .skudef file override")
 
     p_scan = sub.add_parser("scan", help="Preview audio folder ID/alias/mapping.csv resolution")
     p_scan.add_argument("audio_dir", type=Path)
@@ -773,13 +989,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_bld.add_argument("-o", "--output", type=Path, required=True)
     p_bld.add_argument("--suffix", type=str, default=None)
     p_bld.add_argument("--channel-mode", choices=["auto", "stereo", "mono"], default="auto")
-    p_bld.add_argument("--skudef", type=Path, default=None)
+    p_bld.add_argument("--game-dir", type=Path, default=None, help="RA3 1.12 root dir (auto-selects RA3_<lang>_1.12.SkuDef via registry)")
+    p_bld.add_argument("--skudef", type=Path, default=None, help="Explicit .skudef file override")
 
     p_tpl = sub.add_parser("export-template", help="Export EVA mapping.csv template")
     p_tpl.add_argument("-o", "--output", type=Path, required=True)
 
-    p_sku = sub.add_parser("attach-skudef", help="Safely insert add-big into a Mod .skudef")
-    p_sku.add_argument("skudef", type=Path)
+    p_sku = sub.add_parser("attach-skudef", help="Backup & insert add-big into RA3 1.12 game root (by registry language) or explicit .skudef")
+    p_sku.add_argument("target", type=Path, help="RA3 1.12 game root directory or explicit .skudef path")
     p_sku.add_argument("big_file", type=Path)
 
     args = parser.parse_args(argv)
@@ -803,6 +1020,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"Streams:  {', '.join(res['output_streams'])} (stripped refs: {res['stripped_refs']})")
         if args.skudef:
             print(attach_skudef(args.skudef, args.output))
+        elif args.game_dir:
+            print(attach_game_skudef(args.game_dir, args.output))
         return 0
 
     if args.cmd == "scan":
@@ -825,6 +1044,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"Stream:   {res['stream_name']} (refManSize={res['ref_man_sz']})")
         if args.skudef:
             print(attach_skudef(args.skudef, args.output))
+        elif args.game_dir:
+            print(attach_game_skudef(args.game_dir, args.output))
         return 0
 
     if args.cmd == "export-template":
@@ -833,7 +1054,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     if args.cmd == "attach-skudef":
-        print(attach_skudef(args.skudef, args.big_file))
+        if args.target.is_dir():
+            print(attach_game_skudef(args.target, args.big_file))
+        else:
+            print(attach_skudef(args.target, args.big_file))
         return 0
 
     return 1

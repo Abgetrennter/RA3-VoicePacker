@@ -12,6 +12,7 @@ public partial class MainWindow : Window
     private readonly UserSettings _settings;
     private BigInspectionReport? _currentRepackReport;
     private AudioScanResult? _currentAudioScan;
+    private GameSkudefResolution? _currentGameResolution;
     private bool _sdkValid;
     private bool _isBusy;
 
@@ -27,11 +28,138 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         _settings = UserSettings.Load();
+
         if (!string.IsNullOrWhiteSpace(_settings.LastSdkDirectory))
         {
             SdkDirBox.Text = _settings.LastSdkDirectory;
             ValidateSdkInput();
         }
+
+        string initialGameDir = _settings.LastGameDirectory;
+        if (string.IsNullOrWhiteSpace(initialGameDir) || !Directory.Exists(initialGameDir))
+        {
+            string? detected = SkudefHelper.TryDetectGameDirectoryFromRegistry();
+            if (!string.IsNullOrWhiteSpace(detected))
+            {
+                initialGameDir = detected;
+                AppendLog($"已从注册表自动定位 RA3 游戏根目录：{detected}");
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(initialGameDir))
+        {
+            GameDirBox.Text = initialGameDir;
+        }
+        else
+        {
+            ValidateGameDirectoryInput();
+        }
+    }
+
+    // ==================== Global Game Root & Registry Language SkuDef ====================
+
+    private void OnBrowseGameDirClick(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFolderDialog
+        {
+            Title = "选择红色警戒 3（1.12）游戏根目录（含 RA3_*_1.12.SkuDef）"
+        };
+        if (Directory.Exists(GameDirBox.Text))
+            dlg.InitialDirectory = GameDirBox.Text;
+
+        if (dlg.ShowDialog(this) == true)
+            GameDirBox.Text = dlg.FolderName;
+    }
+
+    private void OnRefreshGameDirClick(object sender, RoutedEventArgs e)
+    {
+        ValidateGameDirectoryInput(logResolution: true);
+    }
+
+    private void OnGameDirTextChanged(object sender, TextChangedEventArgs e)
+    {
+        ValidateGameDirectoryInput();
+    }
+
+    private void OnAutoAttachSkudefChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        UpdateActionButtons();
+    }
+
+    private void OnFallbackSkudefSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        UpdateActionButtons();
+    }
+
+    private void ValidateGameDirectoryInput(bool logResolution = false)
+    {
+        string gameDir = GameDirBox.Text.Trim();
+        var resolution = SkudefHelper.ResolveGame112Skudef(gameDir);
+        _currentGameResolution = resolution;
+
+        GameSkudefStatusText.Text = resolution.Message;
+
+        if (!resolution.IsValidGameDirectory)
+        {
+            GameSkudefStatusText.Foreground = string.IsNullOrWhiteSpace(gameDir)
+                ? (Brush)FindResource("TextMutedBrush")
+                : (Brush)FindResource("DangerBrush");
+            FallbackSkudefPanel.Visibility = Visibility.Collapsed;
+            FallbackSkudefCombo.ItemsSource = null;
+        }
+        else if (resolution.MatchedRegistryLanguage)
+        {
+            GameSkudefStatusText.Foreground = (Brush)FindResource("SuccessBrush");
+            FallbackSkudefPanel.Visibility = Visibility.Collapsed;
+            FallbackSkudefCombo.ItemsSource = null;
+
+            if (!string.Equals(_settings.LastGameDirectory, resolution.GameDirectory, StringComparison.OrdinalIgnoreCase))
+            {
+                _settings.LastGameDirectory = resolution.GameDirectory;
+                _settings.Save();
+            }
+        }
+        else
+        {
+            GameSkudefStatusText.Foreground = (Brush)FindResource("WarnBrush");
+            FallbackSkudefCombo.ItemsSource = resolution.AvailableSkudefs;
+            if (resolution.AvailableSkudefs.Count > 0)
+                FallbackSkudefCombo.SelectedIndex = 0;
+            FallbackSkudefPanel.Visibility = Visibility.Visible;
+
+            if (!string.Equals(_settings.LastGameDirectory, resolution.GameDirectory, StringComparison.OrdinalIgnoreCase))
+            {
+                _settings.LastGameDirectory = resolution.GameDirectory;
+                _settings.Save();
+            }
+        }
+
+        if (logResolution)
+            AppendLog(resolution.Message);
+
+        UpdateActionButtons();
+    }
+
+    private string? GetTarget112SkudefPath()
+    {
+        if (_currentGameResolution is not { IsValidGameDirectory: true })
+            return null;
+
+        if (_currentGameResolution.MatchedRegistryLanguage &&
+            !string.IsNullOrEmpty(_currentGameResolution.SelectedSkudefPath))
+        {
+            return _currentGameResolution.SelectedSkudefPath;
+        }
+
+        if (FallbackSkudefPanel.Visibility == Visibility.Visible &&
+            FallbackSkudefCombo.SelectedItem is GameSkudefCandidate candidate)
+        {
+            return candidate.FullPath;
+        }
+
+        return null;
     }
 
     // ==================== Tab 1: Repack Existing Voice .big ====================
@@ -51,7 +179,7 @@ public partial class MainWindow : Window
         RepackSuffixBox.Text = StreamNameValidator.SuggestSuffix(baseName);
 
         string dir = Path.GetDirectoryName(dlg.FileName) ?? string.Empty;
-        RepackOutputBox.Text = Path.Combine(dir, baseName + "_clean.big");
+        RepackOutputBox.Text = SuggestDefaultOutputBigPath(baseName, dir, "_clean");
 
         RunRepackInspection(dlg.FileName);
     }
@@ -111,20 +239,12 @@ public partial class MainWindow : Window
             DefaultExt = ".big",
             FileName = string.IsNullOrWhiteSpace(RepackOutputBox.Text) ? "voice_clean.big" : Path.GetFileName(RepackOutputBox.Text)
         };
+        string? dir = Path.GetDirectoryName(RepackOutputBox.Text);
+        if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            dlg.InitialDirectory = dir;
+
         if (dlg.ShowDialog(this) == true)
             RepackOutputBox.Text = dlg.FileName;
-    }
-
-    private void OnRepackSkudefCheckChanged(object sender, RoutedEventArgs e)
-    {
-        RepackSkudefRow.IsEnabled = RepackAttachSkudefCheck.IsChecked == true;
-    }
-
-    private void OnBrowseRepackSkudefClick(object sender, RoutedEventArgs e)
-    {
-        string? picked = BrowseSkudefFile();
-        if (picked is not null)
-            RepackSkudefBox.Text = picked;
     }
 
     private async void OnRunRepackClick(object sender, RoutedEventArgs e)
@@ -132,8 +252,8 @@ public partial class MainWindow : Window
         string inputPath = RepackInputBox.Text.Trim();
         string outputPath = RepackOutputBox.Text.Trim();
         string suffix = RepackSuffixBox.Text.Trim();
-        bool attachSkudef = RepackAttachSkudefCheck.IsChecked == true;
-        string skudefPath = RepackSkudefBox.Text.Trim();
+        bool attachSkudef = AutoAttachSkudefCheck.IsChecked == true;
+        string? targetSkudefPath = attachSkudef ? GetTarget112SkudefPath() : null;
 
         var nameCheck = StreamNameValidator.NormalizeAndValidate(suffix);
         if (!nameCheck.IsValid)
@@ -146,9 +266,9 @@ public partial class MainWindow : Window
             MessageBox.Show(this, "请指定输出 .big 文件路径。", "缺少输出路径", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-        if (attachSkudef && !File.Exists(skudefPath))
+        if (attachSkudef && (string.IsNullOrEmpty(targetSkudefPath) || !File.Exists(targetSkudefPath)))
         {
-            MessageBox.Show(this, "勾选了自动写入 .skudef，请选择有效的目标 .skudef 文件。", "缺少 .skudef", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, "已开启自动写入 1.12 .skudef，请先在顶部定位有效的 RA3 游戏根目录并确认目标 1.12 配置存在。", "未定位游戏配置", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
@@ -162,11 +282,16 @@ public partial class MainWindow : Window
 
             string summary = $"语音包改造完成！\n输出文件：{result.OutputBigPath}\n流名称：{string.Join(", ", result.OutputStreamNames)}\n文件大小：{result.OutputBytes / 1024.0 / 1024.0:F2} MB";
 
-            if (attachSkudef)
+            if (attachSkudef && !string.IsNullOrEmpty(targetSkudefPath))
             {
-                var attach = SkudefHelper.AttachBig(skudefPath, result.OutputBigPath);
+                var attach = SkudefHelper.AttachBig(targetSkudefPath, result.OutputBigPath);
                 AppendLog(attach.Message);
                 summary += "\n\n" + attach.Message;
+                if (!string.IsNullOrWhiteSpace(attach.Warning))
+                {
+                    AppendLog("[提示] " + attach.Warning);
+                    summary += "\n" + attach.Warning;
+                }
             }
 
             MessageBox.Show(this, summary, "改造完成", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -178,7 +303,7 @@ public partial class MainWindow : Window
         }
         finally
         {
-            SetBusy(false, "就绪");
+            SetBusy(false, GetReadyFooterStatus());
         }
     }
 
@@ -234,7 +359,7 @@ public partial class MainWindow : Window
         if (string.IsNullOrWhiteSpace(BuildOutputBox.Text))
         {
             string parent = Path.GetDirectoryName(dlg.FolderName.TrimEnd('\\', '/')) ?? dlg.FolderName;
-            BuildOutputBox.Text = Path.Combine(parent, $"{folderName}_voice.big");
+            BuildOutputBox.Text = SuggestDefaultOutputBigPath(folderName, parent, "_voice");
         }
 
         RunAudioScan();
@@ -342,20 +467,12 @@ public partial class MainWindow : Window
             DefaultExt = ".big",
             FileName = string.IsNullOrWhiteSpace(BuildOutputBox.Text) ? "custom_voice.big" : Path.GetFileName(BuildOutputBox.Text)
         };
+        string? dir = Path.GetDirectoryName(BuildOutputBox.Text);
+        if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            dlg.InitialDirectory = dir;
+
         if (dlg.ShowDialog(this) == true)
             BuildOutputBox.Text = dlg.FileName;
-    }
-
-    private void OnBuildSkudefCheckChanged(object sender, RoutedEventArgs e)
-    {
-        BuildSkudefRow.IsEnabled = BuildAttachSkudefCheck.IsChecked == true;
-    }
-
-    private void OnBrowseBuildSkudefClick(object sender, RoutedEventArgs e)
-    {
-        string? picked = BrowseSkudefFile();
-        if (picked is not null)
-            BuildSkudefBox.Text = picked;
     }
 
     private async void OnRunBuildClick(object sender, RoutedEventArgs e)
@@ -365,8 +482,8 @@ public partial class MainWindow : Window
         string outputPath = BuildOutputBox.Text.Trim();
         string suffix = BuildSuffixBox.Text.Trim();
         var channelMode = GetSelectedChannelMode();
-        bool attachSkudef = BuildAttachSkudefCheck.IsChecked == true;
-        string skudefPath = BuildSkudefBox.Text.Trim();
+        bool attachSkudef = AutoAttachSkudefCheck.IsChecked == true;
+        string? targetSkudefPath = attachSkudef ? GetTarget112SkudefPath() : null;
 
         var nameCheck = StreamNameValidator.NormalizeAndValidate(suffix);
         if (!nameCheck.IsValid)
@@ -379,9 +496,9 @@ public partial class MainWindow : Window
             MessageBox.Show(this, "请指定输出 .big 文件路径。", "缺少输出路径", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-        if (attachSkudef && !File.Exists(skudefPath))
+        if (attachSkudef && (string.IsNullOrEmpty(targetSkudefPath) || !File.Exists(targetSkudefPath)))
         {
-            MessageBox.Show(this, "勾选了自动写入 .skudef，请选择有效的目标 .skudef 文件。", "缺少 .skudef", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, "已开启自动写入 1.12 .skudef，请先在顶部定位有效的 RA3 游戏根目录并确认目标 1.12 配置存在。", "未定位游戏配置", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
@@ -395,11 +512,16 @@ public partial class MainWindow : Window
 
             string summary = $"语音包编译打包完成！\n输出文件：{result.OutputBigPath}\n流名称：{result.StreamName}\n音频数量：{result.AudioFileCount}\n文件大小：{result.OutputBytes / 1024.0 / 1024.0:F2} MB";
 
-            if (attachSkudef)
+            if (attachSkudef && !string.IsNullOrEmpty(targetSkudefPath))
             {
-                var attach = SkudefHelper.AttachBig(skudefPath, result.OutputBigPath);
+                var attach = SkudefHelper.AttachBig(targetSkudefPath, result.OutputBigPath);
                 AppendLog(attach.Message);
                 summary += "\n\n" + attach.Message;
+                if (!string.IsNullOrWhiteSpace(attach.Warning))
+                {
+                    AppendLog("[提示] " + attach.Warning);
+                    summary += "\n" + attach.Warning;
+                }
             }
 
             MessageBox.Show(this, summary, "编译完成", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -411,28 +533,26 @@ public partial class MainWindow : Window
         }
         finally
         {
-            SetBusy(false, "就绪");
+            SetBusy(false, GetReadyFooterStatus());
         }
     }
 
     // ==================== Shared Helpers ====================
 
-    private string? BrowseSkudefFile()
+    private string SuggestDefaultOutputBigPath(string rawStem, string fallbackFolder, string fileSuffix)
     {
-        var dlg = new OpenFileDialog
+        if (_currentGameResolution is { IsValidGameDirectory: true, GameDirectory: var gameDir })
         {
-            Title = "选择目标 Mod 的 .skudef 文件",
-            Filter = "RA3 Skudef (*.skudef)|*.skudef|所有文件 (*.*)|*.*"
-        };
+            string dataDir = Path.Combine(gameDir, "Data");
+            string targetDir = Directory.Exists(dataDir) ? dataDir : gameDir;
+            bool isPureAscii = !string.IsNullOrWhiteSpace(rawStem) && rawStem.All(c => c <= 127);
+            string safeStem = isPureAscii
+                ? rawStem.Trim()
+                : StreamNameValidator.SuggestSuffix(rawStem);
+            return Path.Combine(targetDir, $"{safeStem}{fileSuffix}.big");
+        }
 
-        string defaultModsDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-            "Red Alert 3",
-            "Mods");
-        if (Directory.Exists(defaultModsDir))
-            dlg.InitialDirectory = defaultModsDir;
-
-        return dlg.ShowDialog(this) == true ? dlg.FileName : null;
+        return Path.Combine(fallbackFolder, $"{rawStem}{fileSuffix}.big");
     }
 
     private void OnClearLogClick(object sender, RoutedEventArgs e)
@@ -452,18 +572,34 @@ public partial class MainWindow : Window
         _isBusy = busy;
         FooterStatusText.Text = status;
         MainTabs.IsEnabled = !busy;
+        GameDirBox.IsEnabled = !busy;
+        AutoAttachSkudefCheck.IsEnabled = !busy;
+        FallbackSkudefCombo.IsEnabled = !busy;
         UpdateActionButtons();
+    }
+
+    private string GetReadyFooterStatus()
+    {
+        bool skudefReady = AutoAttachSkudefCheck.IsChecked != true || GetTarget112SkudefPath() is not null;
+        return skudefReady ? "就绪" : "请先在顶部定位 RA3 1.12 游戏根目录";
     }
 
     private void UpdateActionButtons()
     {
+        bool skudefReady = AutoAttachSkudefCheck.IsChecked != true || GetTarget112SkudefPath() is not null;
+
         RepackRunButton.IsEnabled = !_isBusy
+            && skudefReady
             && _currentRepackReport is not null
             && _currentRepackReport.Severity != RepackSeverity.Blocked;
 
         BuildRunButton.IsEnabled = !_isBusy
+            && skudefReady
             && _sdkValid
             && _currentAudioScan is not null
             && !_currentAudioScan.HasErrors;
+
+        if (!_isBusy)
+            FooterStatusText.Text = GetReadyFooterStatus();
     }
 }

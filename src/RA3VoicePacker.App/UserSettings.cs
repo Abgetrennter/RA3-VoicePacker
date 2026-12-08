@@ -6,6 +6,7 @@ namespace RA3VoicePacker.App;
 public sealed class UserSettings
 {
     public string LastSdkDirectory { get; set; } = string.Empty;
+    public string LastGameDirectory { get; set; } = string.Empty;
 
     private static string SettingsPath =>
         Path.Combine(

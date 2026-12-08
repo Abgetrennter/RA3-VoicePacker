@@ -7,7 +7,8 @@ description: >-
   so it stops overriding or crashing a mod, compile custom audio files (.mp3/.wav/
   .m4a/.wma/.aac) into an RA3 voice .big using their EA Mod SDK / MODSDK-X, map
   Chinese readable EVA voice names to RA3 AudioFile IDs, export a mapping.csv
-  template, or safely mount a voice .big into a Mod .skudef.
+  template, or safely mount a voice .big into RA3 1.12's language .skudef
+  (auto-selected from the Windows registry).
 ---
 
 # RA3 1.12 Slot-Free Voice Packer Skill
@@ -35,9 +36,9 @@ Use when the user has an existing community voice `.big` (e.g., an older `mapmet
    ```
    - Review severity (`Safe` / `Warning` / `Blocked`), empty `mod.*` stubs, and any `ReferencedManifestName` entries to be stripped.
    - If `Blocked`, report the exact reason to the user and stop.
-2. **Repack (and optionally mount into a Mod `.skudef`)**:
+2. **Repack (and optionally mount into the matching 1.12 language `.skudef` via `--game-dir`)**:
    ```powershell
-   python ./scripts/ra3_voice_packer.py repack "<input.big>" -o "<output_clean.big>" --suffix "<unique_suffix>" [--skudef "<Mod.skudef>"]
+   python ./scripts/ra3_voice_packer.py repack "<input.big>" -o "<output_clean.big>" --suffix "<unique_suffix>" [--game-dir "<ra3_game_root>"]
    ```
 3. **Verify output**:
    ```powershell
@@ -64,7 +65,7 @@ Use when the user has a folder of `.wav`/`.mp3`/`.m4a`/`.wma`/`.aac` files.
    - If the user has arbitrary Chinese filenames not yet mapped, offer to generate a template (`export-template`) or help author `mapping.csv` using [eva-ids.csv](./references/eva-ids.csv).
 4. **Compile & pack**:
    ```powershell
-   python ./scripts/ra3_voice_packer.py build "<audio_dir>" --sdk "<sdk_dir>" -o "<output.big>" --suffix "<unique_suffix>" --channel-mode auto [--skudef "<Mod.skudef>"]
+   python ./scripts/ra3_voice_packer.py build "<audio_dir>" --sdk "<sdk_dir>" -o "<output.big>" --suffix "<unique_suffix>" --channel-mode auto [--game-dir "<ra3_game_root>"]
    ```
 5. **Verify output**:
    ```powershell
@@ -77,7 +78,7 @@ Use when the user has a folder of `.wav`/`.mp3`/`.m4a`/`.wma`/`.aac` files.
   ```powershell
   python ./scripts/ra3_voice_packer.py export-template -o "<audio_dir>\mapping.csv"
   ```
-- **Safely mount a `.big` into an existing Mod `.skudef`** (inserts `add-big` right after `mod-game`, creates `.bak` once, idempotent):
+- **Safely mount a `.big` into the registry-matched `RA3_<lang>_1.12.SkuDef` (or an explicit `.skudef`)** (inserts `add-big` before existing `add-big`/`add-config`, creates `.bak` once, idempotent):
   ```powershell
-  python ./scripts/ra3_voice_packer.py attach-skudef "<Mod.skudef>" "<voice.big>"
+  python ./scripts/ra3_voice_packer.py attach-skudef "<ra3_game_root_or_skudef>" "<voice.big>"
   ```
