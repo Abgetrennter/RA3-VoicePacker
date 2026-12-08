@@ -4,7 +4,7 @@
 
 RA3-VoicePacker 是面向《红色警戒3》（1.12 单机离线）的轻量化免槽位语音包构建与改造工具（WPF .NET 8 桌面端 + 纯逻辑 Core 类库）。核心解决两大问题：
 
-1. **改造现成纯语音 `.big`（零 SDK 依赖）**：自动剔除导致吞主 Mod 的 0 资产空壳 `data\mod.*`/`mod_l.*`/`mod_m.*`、剥离 `ReferencedManifestNameBuffer`（防止第 ② 步提前占位 `static`/`global`/`audio` 触发 `0x0061D671` 启动崩溃），并同步重命名流与 `cdata\` 为独一无二的 `data\additionalmaps\mapmetadata_<专属名>.*`，使其可与大型 Mod 共存。
+1. **改造现成纯语音 `.big`（零 SDK 依赖）**：自动剔除导致吞主 Mod 的 0 资产空壳 `data\mod.*`/`mod_l.*`/`mod_m.*`、剥离 `ReferencedManifestNameBuffer`（防止第 ② 步提前占位 `static`/`global`/`audio` 触发 `0x0061D671` 启动崩溃）、默认深度过滤并重建为纯 `AudioFile`（`0x166B084D`，剥离 `AudioEvent`/`EvaEvent`/`Multisound`/`EvaSettings` 以兼容日冕等加阵营 Mod），并同步重命名流与 `cdata\` 为字典序礼让 Mod 的独一无二 `data\additionalmaps\mapmetadata_zz_<专属名>.*`，使其可与大型 Mod 共存。
 2. **从音频目录自编译免冲突 `.big`（依赖用户自备官方 Mod SDK / MODSDK-X）**：内置 Windows MediaFoundation（NAudio）自动转码 `.mp3`/`.wav`/`.m4a`/`.wma`/`.aac` 至 48kHz 16-bit PCM WAV，生成 `<Includes />` 为空的 `mapmetadata_<专属名>.xml`，以隔离临时目录调用 `BinaryAssetBuilder.exe`（零污染 SDK 目录）并打包为干净 BIG4。
 
 ## 关键引擎铁律

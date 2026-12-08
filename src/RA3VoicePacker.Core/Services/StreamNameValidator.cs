@@ -32,7 +32,7 @@ public static partial class StreamNameValidator
     public static StreamNameValidationResult NormalizeAndValidate(string? rawInput)
     {
         if (string.IsNullOrWhiteSpace(rawInput))
-            return new StreamNameValidationResult(false, string.Empty, "请输入专属流名称后缀（例如 00_my_voice）。");
+            return new StreamNameValidationResult(false, string.Empty, "请输入专属流名称后缀（例如 zz_my_voice）。");
 
         string s = rawInput.Trim().ToLowerInvariant();
         if (s.StartsWith(Prefix, StringComparison.Ordinal))
@@ -53,7 +53,7 @@ public static partial class StreamNameValidator
     public static string SuggestSuffix(string? sourceName)
     {
         if (string.IsNullOrWhiteSpace(sourceName))
-            return "00_voicepack";
+            return "zz_voicepack";
 
         var sb = new StringBuilder();
         bool prevUnderscore = false;
@@ -78,8 +78,8 @@ public static partial class StreamNameValidator
         if (string.IsNullOrEmpty(cleaned) || ReservedSuffixes.Contains(cleaned))
             cleaned = "voicepack";
 
-        if (!cleaned.StartsWith("00_", StringComparison.Ordinal))
-            cleaned = "00_" + cleaned;
+        if (!cleaned.StartsWith("zz_", StringComparison.Ordinal))
+            cleaned = "zz_" + cleaned;
 
         if (cleaned.Length > 40)
             cleaned = cleaned[..40].TrimEnd('_');

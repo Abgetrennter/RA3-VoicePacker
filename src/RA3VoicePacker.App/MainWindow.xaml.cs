@@ -184,11 +184,19 @@ public partial class MainWindow : Window
         RunRepackInspection(dlg.FileName);
     }
 
+    private void OnPureAudioFileOnlyChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        if (!string.IsNullOrWhiteSpace(RepackInputBox.Text) && File.Exists(RepackInputBox.Text))
+            RunRepackInspection(RepackInputBox.Text);
+    }
+
     private void RunRepackInspection(string bigPath)
     {
         try
         {
-            var report = BigRepacker.Inspect(bigPath);
+            bool pureAudioOnly = PureAudioFileOnlyCheck.IsChecked == true;
+            var report = BigRepacker.Inspect(bigPath, pureAudioOnly);
             _currentRepackReport = report;
 
             var lines = new List<string>();
@@ -253,6 +261,7 @@ public partial class MainWindow : Window
         string outputPath = RepackOutputBox.Text.Trim();
         string suffix = RepackSuffixBox.Text.Trim();
         bool attachSkudef = AutoAttachSkudefCheck.IsChecked == true;
+        bool pureAudioOnly = PureAudioFileOnlyCheck.IsChecked == true;
         string? targetSkudefPath = attachSkudef ? GetTarget112SkudefPath() : null;
 
         var nameCheck = StreamNameValidator.NormalizeAndValidate(suffix);
@@ -278,9 +287,11 @@ public partial class MainWindow : Window
         try
         {
             var result = await Task.Run(() =>
-                BigRepacker.Repack(new BigRepackRequest(inputPath, outputPath, suffix), progress));
+                BigRepacker.Repack(new BigRepackRequest(inputPath, outputPath, suffix, pureAudioOnly), progress));
 
             string summary = $"语音包改造完成！\n输出文件：{result.OutputBigPath}\n流名称：{string.Join(", ", result.OutputStreamNames)}\n文件大小：{result.OutputBytes / 1024.0 / 1024.0:F2} MB";
+            if (result.StrippedNonAudioAssetCount > 0)
+                summary += $"\n已剥离非 AudioFile 资产：{result.StrippedNonAudioAssetCount} 条";
 
             if (attachSkudef && !string.IsNullOrEmpty(targetSkudefPath))
             {
@@ -483,6 +494,7 @@ public partial class MainWindow : Window
         string suffix = BuildSuffixBox.Text.Trim();
         var channelMode = GetSelectedChannelMode();
         bool attachSkudef = AutoAttachSkudefCheck.IsChecked == true;
+        bool pureAudioOnly = PureAudioFileOnlyCheck.IsChecked == true;
         string? targetSkudefPath = attachSkudef ? GetTarget112SkudefPath() : null;
 
         var nameCheck = StreamNameValidator.NormalizeAndValidate(suffix);

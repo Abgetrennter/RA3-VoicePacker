@@ -39,6 +39,8 @@ WARNING_AUDIO_TYPES = {"evaevent", "evasettings"}
 
 ASSET_ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SUFFIX_RE = re.compile(r"^[a-z0-9_]{1,48}$")
+AUDIO_FILE_TYPE_ID = 0x166B084D
+ASSET_REF_RECORD_SIZE = 8
 
 
 # ==================== Binary Formats: RefPack, BIG4, v6 Manifest ====================
@@ -206,6 +208,7 @@ def parse_manifest(raw: bytes) -> dict:
         p = nul + 1
 
     type_counts: Dict[str, int] = {}
+    audio_file_count = 0
     for i in range(asset_count):
         rec_off = 48 + i * 48
         type_id = struct.unpack_from("<I", data, rec_off)[0]
@@ -214,7 +217,11 @@ def parse_manifest(raw: bytes) -> dict:
         raw_name = name_buf[name_off:nul if nul >= 0 else len(name_buf)].decode("ascii", errors="replace")
         tname = raw_name.split(":", 1)[0] if ":" in raw_name else f"0x{type_id:08X}"
         type_counts[tname] = type_counts.get(tname, 0) + 1
+        if type_id == AUDIO_FILE_TYPE_ID:
+            audio_file_count += 1
     info["type_counts"] = type_counts
+    info["audio_file_count"] = audio_file_count
+    info["non_audio_file_count"] = asset_count - audio_file_count
     return info
 
 
@@ -232,6 +239,178 @@ def strip_referenced_manifest_names(raw: bytes) -> bytes:
     out = bytearray(data[:ref_man_start] + data[ref_man_end:])
     struct.pack_into("<I", out, 36, 0)
     return bytes(out)
+
+
+def filter_manifest_stream(
+    raw_man: bytes,
+    raw_bin: Optional[bytes],
+    raw_relo: Optional[bytes],
+    raw_imp: Optional[bytes],
+    keep_type_id: int = AUDIO_FILE_TYPE_ID,
+) -> dict:
+    data = decompress_refpack(raw_man)
+    if len(data) < 48:
+        raise ValueError(f"Manifest too short: {len(data)}B")
+
+    big_endian, linked, version = struct.unpack_from("<BBH", data, 0)
+    if big_endian != 0 or version != 6:
+        raise ValueError(f"Unsupported manifest format (v{version}, BE={big_endian}).")
+
+    (
+        stream_checksum, all_types_hash, asset_count, _,
+        _, _, _,
+        ref_buf_sz, ref_man_sz, name_buf_sz, src_buf_sz,
+    ) = struct.unpack_from("<11I", data, 4)
+
+    ref_start = 48 + asset_count * 48
+    ref_man_start = ref_start + ref_buf_sz
+    name_start = ref_man_start + ref_man_sz
+    src_start = name_start + name_buf_sz
+    expected_end = src_start + src_buf_sz
+    if expected_end > len(data):
+        raise ValueError(f"Manifest truncated: need {expected_end}B, got {len(data)}B.")
+
+    bin_data = decompress_refpack(raw_bin) if raw_bin is not None else None
+    relo_data = decompress_refpack(raw_relo) if raw_relo is not None else None
+    imp_data = decompress_refpack(raw_imp) if raw_imp is not None else None
+
+    if bin_data is not None and len(bin_data) < 4:
+        raise ValueError("Companion .bin too short (missing 4-byte checksum header).")
+    if relo_data is not None and len(relo_data) < 4:
+        raise ValueError("Companion .relo too short (missing 4-byte checksum header).")
+    if imp_data is not None and len(imp_data) < 4:
+        raise ValueError("Companion .imp too short (missing 4-byte checksum header).")
+
+    ref_buf = data[ref_start:ref_man_start]
+    name_buf = data[name_start:src_start]
+    src_buf = data[src_start:expected_end]
+
+    new_records = bytearray()
+    new_ref_buf = bytearray()
+    new_name_buf = bytearray()
+    new_src_buf = bytearray()
+    src_offset_map: Dict[bytes, int] = {}
+
+    checksum_bytes = struct.pack("<I", stream_checksum)
+    new_bin = bytearray(checksum_bytes) if bin_data is not None else None
+    new_relo = bytearray(checksum_bytes) if relo_data is not None else None
+    new_imp = bytearray(checksum_bytes) if imp_data is not None else None
+
+    bin_pos = 4
+    relo_pos = 4
+    imp_pos = 4
+
+    tot_inst = 0
+    max_inst = 0
+    max_relo = 0
+    max_imp = 0
+    kept_count = 0
+    dropped_count = 0
+    kept_cdata_names = set()
+
+    for i in range(asset_count):
+        rec_off = 48 + i * 48
+        (
+            type_id, instance_id, type_hash, instance_hash,
+            ref_off, ref_cnt, name_off, src_off,
+            inst_sz, relo_sz, imp_sz, tokenized,
+        ) = struct.unpack_from("<12I", data, rec_off)
+
+        cur_bin = bin_pos
+        cur_relo = relo_pos
+        cur_imp = imp_pos
+        if bin_data is not None and cur_bin + inst_sz > len(bin_data):
+            raise ValueError(f"Companion .bin truncated at asset index {i}.")
+        if relo_data is not None and cur_relo + relo_sz > len(relo_data):
+            raise ValueError(f"Companion .relo truncated at asset index {i}.")
+        if imp_data is not None and cur_imp + imp_sz > len(imp_data):
+            raise ValueError(f"Companion .imp truncated at asset index {i}.")
+
+        bin_pos += inst_sz
+        relo_pos += relo_sz
+        imp_pos += imp_sz
+
+        if type_id != keep_type_id:
+            dropped_count += 1
+            continue
+
+        if ref_cnt > 0:
+            ref_bytes = ref_cnt * ASSET_REF_RECORD_SIZE
+            if ref_off + ref_bytes > len(ref_buf):
+                raise ValueError(f"AssetReferenceBuffer truncated at asset index {i}.")
+            new_ref_off = len(new_ref_buf)
+            new_ref_buf.extend(ref_buf[ref_off:ref_off + ref_bytes])
+        else:
+            new_ref_off = 0
+
+        name_nul = name_buf.find(b"\x00", name_off)
+        raw_name_bytes = name_buf[name_off:name_nul] if name_nul >= 0 else name_buf[name_off:]
+        new_name_off = len(new_name_buf)
+        new_name_buf.extend(raw_name_bytes)
+        new_name_buf.append(0)
+
+        src_nul = src_buf.find(b"\x00", src_off)
+        raw_src_bytes = src_buf[src_off:src_nul] if src_nul >= 0 else src_buf[src_off:]
+        if raw_src_bytes in src_offset_map:
+            new_src_off = src_offset_map[raw_src_bytes]
+        else:
+            new_src_off = len(new_src_buf)
+            src_offset_map[raw_src_bytes] = new_src_off
+            new_src_buf.extend(raw_src_bytes)
+            new_src_buf.append(0)
+
+        new_records.extend(struct.pack(
+            "<12I",
+            type_id, instance_id, type_hash, instance_hash,
+            new_ref_off, ref_cnt, new_name_off, new_src_off,
+            inst_sz, relo_sz, imp_sz, tokenized,
+        ))
+
+        tot_inst += inst_sz
+        if inst_sz > max_inst:
+            max_inst = inst_sz
+        if relo_sz > max_relo:
+            max_relo = relo_sz
+        if imp_sz > max_imp:
+            max_imp = imp_sz
+
+        if new_bin is not None and inst_sz > 0:
+            new_bin.extend(bin_data[cur_bin:cur_bin + inst_sz])
+        if new_relo is not None and relo_sz > 0:
+            new_relo.extend(relo_data[cur_relo:cur_relo + relo_sz])
+        if new_imp is not None and imp_sz > 0:
+            new_imp.extend(imp_data[cur_imp:cur_imp + imp_sz])
+
+        kept_cdata_names.add(f"{type_id:08x}.{type_hash:08x}.{instance_id:08x}.{instance_hash:08x}.cdata")
+        kept_count += 1
+
+    out_hdr = struct.pack(
+        "<BBH11I",
+        0,
+        linked,
+        version,
+        stream_checksum,
+        all_types_hash,
+        kept_count,
+        tot_inst,
+        max_inst,
+        max_relo,
+        max_imp,
+        len(new_ref_buf),
+        0,
+        len(new_name_buf),
+        len(new_src_buf),
+    )
+    out_man = bytes(out_hdr + new_records + new_ref_buf + new_name_buf + new_src_buf)
+    return {
+        "manifest": out_man,
+        "bin": bytes(new_bin) if new_bin is not None else None,
+        "relo": bytes(new_relo) if new_relo is not None else None,
+        "imp": bytes(new_imp) if new_imp is not None else None,
+        "kept_count": kept_count,
+        "dropped_count": dropped_count,
+        "kept_cdata_names": kept_cdata_names,
+    }
 
 
 # ==================== Naming & EVA Catalog ====================
@@ -253,8 +432,8 @@ def suggest_suffix(raw: str) -> str:
         cleaned = cleaned[len("mapmetadata_"):].strip("_")
     if not cleaned or cleaned in RESERVED_SUFFIXES:
         cleaned = "voicepack"
-    if not cleaned.startswith("00_"):
-        cleaned = "00_" + cleaned
+    if not cleaned.startswith("zz_"):
+        cleaned = "zz_" + cleaned
     return cleaned[:40].rstrip("_")
 
 
@@ -320,7 +499,7 @@ def resolve_channels(audio_id: str, mode: str) -> int:
 
 # ==================== Mode 1: Inspect & Repack Existing .big ====================
 
-def inspect_big(big_path: Path) -> dict:
+def inspect_big(big_path: Path, pure_audio_only: bool = True) -> dict:
     entries = read_big_entries(big_path)
     manifests = [e for e in entries if e[0].lower().endswith(".manifest")]
     claimed_prefixes = {e[0][:-len(".manifest")].lower() for e in manifests}
@@ -357,6 +536,8 @@ def inspect_big(big_path: Path) -> dict:
                 "asset_count": parsed["asset_count"],
                 "referenced_manifests": parsed["referenced_manifests"],
                 "type_counts": parsed["type_counts"],
+                "audio_file_count": parsed["audio_file_count"],
+                "non_audio_file_count": parsed["non_audio_file_count"],
                 "cdata_count": cdata_count,
             })
 
@@ -381,6 +562,18 @@ def inspect_big(big_path: Path) -> dict:
             if blocked_types:
                 escalate("Blocked")
                 messages.append(f"[BLOCK] {mpath}: contains non-audio asset types ({', '.join(blocked_types[:6])}).")
+            elif pure_audio_only:
+                if parsed["audio_file_count"] == 0:
+                    escalate("Blocked")
+                    messages.append(f"[BLOCK] {mpath}: contains 0 AudioFile assets; pure-AudioFile mode would strip all entries (pass --keep-events to keep event definitions).")
+                elif parsed["non_audio_file_count"] > 0:
+                    stripped_summary = ", ".join(
+                        f"{k}:{v}" for k, v in parsed["type_counts"].items() if k.lower() != "audiofile"
+                    )
+                    messages.append(
+                        f"[AUTO-DETOX] {mpath}: will strip {parsed['non_audio_file_count']} non-AudioFile definition(s) "
+                        f"({stripped_summary}), keeping {parsed['audio_file_count']} pure AudioFile asset(s)."
+                    )
             elif warn_types:
                 escalate("Warning")
                 messages.append(f"[WARN] {mpath}: contains {'/'.join(warn_types)} definitions (repackable; verify with EVA-modifying mods).")
@@ -414,12 +607,12 @@ def inspect_big(big_path: Path) -> dict:
     }
 
 
-def repack_big(input_big: Path, output_big: Path, suffix: str) -> dict:
+def repack_big(input_big: Path, output_big: Path, suffix: str, pure_audio_only: bool = True) -> dict:
     stream_name = normalize_stream_name(suffix)
     if input_big.resolve() == output_big.resolve():
         raise ValueError("Output path must differ from input path.")
 
-    report = inspect_big(input_big)
+    report = inspect_big(input_big, pure_audio_only=pure_audio_only)
     if report["severity"] == "Blocked":
         raise RuntimeError("Input .big blocked by safety checks:\n" + "\n".join(report["messages"]))
 
@@ -428,11 +621,16 @@ def repack_big(input_big: Path, output_big: Path, suffix: str) -> dict:
     out_entries: List[Tuple[str, bytes]] = []
     out_streams: List[str] = []
     stripped_refs = 0
+    stripped_non_audio = 0
 
     with input_big.open("rb") as f:
         def read_entry(rec: Tuple[str, int, int]) -> bytes:
             f.seek(rec[1])
             return f.read(rec[2])
+
+        def read_optional(key: str) -> Optional[bytes]:
+            rec = entry_map.get(key.lower())
+            return read_entry(rec) if rec is not None else None
 
         for idx, st in enumerate(report["active_streams"]):
             target_name = stream_name if idx == 0 else f"{stream_name}_{idx + 1}"
@@ -440,22 +638,50 @@ def repack_big(input_big: Path, output_big: Path, suffix: str) -> dict:
             out_streams.append(target_name)
 
             raw_man = read_entry(entry_map[st["manifest_path"].lower()])
-            clean_man = strip_referenced_manifest_names(raw_man)
-            stripped_refs += len(st["referenced_manifests"])
-            out_entries.append((target_prefix + ".manifest", clean_man))
-
-            for ext in (".bin", ".relo", ".imp"):
-                key = (st["prefix"] + ext).lower()
-                if key in entry_map:
-                    out_entries.append((target_prefix + ext, read_entry(entry_map[key])))
-
             src_cdata = (st["prefix"] + "\\cdata\\").lower()
             dst_cdata = target_prefix + "\\cdata\\"
-            for p, off, sz in entries:
-                if p.lower().startswith(src_cdata):
-                    rel = p[len(src_cdata):]
-                    f.seek(off)
-                    out_entries.append((dst_cdata + rel, f.read(sz)))
+
+            needs_filter = pure_audio_only and st["non_audio_file_count"] > 0
+            if needs_filter:
+                filtered = filter_manifest_stream(
+                    raw_man,
+                    read_optional(st["prefix"] + ".bin"),
+                    read_optional(st["prefix"] + ".relo"),
+                    read_optional(st["prefix"] + ".imp"),
+                )
+                if filtered["kept_count"] == 0:
+                    raise RuntimeError(f"Stream {st['manifest_path']} has 0 AudioFile assets after filtering.")
+
+                stripped_refs += len(st["referenced_manifests"])
+                stripped_non_audio += filtered["dropped_count"]
+                out_entries.append((target_prefix + ".manifest", filtered["manifest"]))
+                for ext, key in ((".bin", "bin"), (".relo", "relo"), (".imp", "imp")):
+                    if filtered[key] is not None:
+                        out_entries.append((target_prefix + ext, filtered[key]))
+
+                kept_cdata = filtered["kept_cdata_names"]
+                for p, off, sz in entries:
+                    if p.lower().startswith(src_cdata):
+                        rel = p[len(src_cdata):]
+                        if os.path.basename(rel).lower() not in kept_cdata:
+                            continue
+                        f.seek(off)
+                        out_entries.append((dst_cdata + rel, f.read(sz)))
+            else:
+                clean_man = strip_referenced_manifest_names(raw_man)
+                stripped_refs += len(st["referenced_manifests"])
+                out_entries.append((target_prefix + ".manifest", clean_man))
+
+                for ext in (".bin", ".relo", ".imp"):
+                    key = (st["prefix"] + ext).lower()
+                    if key in entry_map:
+                        out_entries.append((target_prefix + ext, read_entry(entry_map[key])))
+
+                for p, off, sz in entries:
+                    if p.lower().startswith(src_cdata):
+                        rel = p[len(src_cdata):]
+                        f.seek(off)
+                        out_entries.append((dst_cdata + rel, f.read(sz)))
 
     out_bytes = write_big(output_big, out_entries)
     return {
@@ -463,6 +689,7 @@ def repack_big(input_big: Path, output_big: Path, suffix: str) -> dict:
         "entry_count": len(out_entries),
         "output_bytes": out_bytes,
         "stripped_refs": stripped_refs,
+        "stripped_non_audio": stripped_non_audio,
         "output_streams": out_streams,
     }
 
@@ -971,11 +1198,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     p_insp = sub.add_parser("inspect", help="Inspect an existing voice .big archive")
     p_insp.add_argument("input_big", type=Path)
+    p_insp.add_argument("--keep-events", action="store_true", help="Do not auto-strip AudioEvent/EvaEvent/Multisound definitions during repack")
 
     p_rep = sub.add_parser("repack", help="Repack an existing voice .big into AdditionalMaps format (no SDK)")
     p_rep.add_argument("input_big", type=Path)
     p_rep.add_argument("-o", "--output", type=Path, required=True)
     p_rep.add_argument("--suffix", type=str, default=None)
+    p_rep.add_argument("--keep-events", action="store_true", help="Keep non-AudioFile event definitions instead of pure-AudioFile detoxification")
     p_rep.add_argument("--game-dir", type=Path, default=None, help="RA3 1.12 root dir (auto-selects RA3_<lang>_1.12.SkuDef via registry)")
     p_rep.add_argument("--skudef", type=Path, default=None, help="Explicit .skudef file override")
 
@@ -1003,7 +1232,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     catalog = EvaCatalog()
 
     if args.cmd == "inspect":
-        rep = inspect_big(args.input_big)
+        rep = inspect_big(args.input_big, pure_audio_only=not args.keep_events)
         print(f"Archive:  {rep['big_path']} ({rep['total_entries']} entries)")
         print(f"Severity: {rep['severity']}")
         for s in rep["active_streams"]:
@@ -1015,9 +1244,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.cmd == "repack":
         suffix = args.suffix or suggest_suffix(args.input_big.stem)
-        res = repack_big(args.input_big, args.output, suffix)
+        res = repack_big(args.input_big, args.output, suffix, pure_audio_only=not args.keep_events)
         print(f"Repacked: {res['output_big']} ({res['entry_count']} entries, {res['output_bytes'] / 1048576:.2f} MB)")
-        print(f"Streams:  {', '.join(res['output_streams'])} (stripped refs: {res['stripped_refs']})")
+        print(f"Streams:  {', '.join(res['output_streams'])} (stripped refs: {res['stripped_refs']}, stripped non-audio: {res['stripped_non_audio']})")
         if args.skudef:
             print(attach_skudef(args.skudef, args.output))
         elif args.game_dir:

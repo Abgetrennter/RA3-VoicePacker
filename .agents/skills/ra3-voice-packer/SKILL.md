@@ -20,8 +20,8 @@ Only offline single-player Red Alert 3 (1.12) voice packs are in scope. Never bu
 ## Core Engine Guardrails (Do Not Violate)
 
 1. **Empty `ReferencedManifestNameBuffer` (`<Includes />`)**: Every `AdditionalMaps\mapmetadata_*.manifest` MUST have `ReferencedManifestNameBufferSize == 0`. Referencing `static`/`global`/`audio` causes RA3 1.12 to skip `global.manifest` during boot and crash at `0x0061D671`. The script strips/enforces this automatically.
-2. **Unique Stream Name**: Never output `mapmetadata_mod`, `mapmetadata_global`, `mapmetadata_static`, or `mapmetadata_audio`. Always use a unique ASCII suffix (e.g. `00_my_voice`).
-3. **Pure Voice Packs Only**: Only v6 little-endian manifests without `kind=2` Patch streams and without `GameObject`/UI/map assets may be repacked.
+2. **Unique Stream Name (`zz_` yields lexicographically)**: Never output `mapmetadata_mod`, `mapmetadata_global`, `mapmetadata_static`, or `mapmetadata_audio`. Always use a unique ASCII suffix, preferring `zz_*` (e.g. `zz_my_voice`) so mod-provided `AdditionalMaps` manifests load earlier and keep priority over overlapping IDs.
+3. **Pure `AudioFile` Detoxification**: Repack filters streams to pure `AudioFile` (`0x166B084D`) by default—stripping `AudioEvent`, `EvaEvent`, `Multisound`, and `EvaSettings` that would otherwise overwrite/silence custom-faction EVA tables in mods such as Corona (pass `--keep-events` only when explicitly needed). Only v6 little-endian manifests without `kind=2` Patch streams and without `GameObject`/UI/map assets may be repacked.
 4. **SDK Isolation**: Pass `/od:` and `/iod:` in a temp directory (`ra3_voice_packer.py build` handles this automatically) so the user's EA Mod SDK directory remains completely read-only.
 
 ## Workflows

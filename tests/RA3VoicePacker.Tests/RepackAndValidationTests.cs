@@ -21,6 +21,7 @@ public sealed class RepackAndValidationTests : IDisposable
 
     [Theory]
     [InlineData("00_voice01", true, "mapmetadata_00_voice01")]
+    [InlineData("zz_voice01", true, "mapmetadata_zz_voice01")]
     [InlineData("mapmetadata_my_eva", true, "mapmetadata_my_eva")]
     [InlineData("mod", false, "")]
     [InlineData("mapmetadata_mod", false, "")]
@@ -35,18 +36,29 @@ public sealed class RepackAndValidationTests : IDisposable
             Assert.Equal(expectedName, res.StreamName);
     }
 
+    [Theory]
+    [InlineData("fnn_3.1", "zz_fnn_3_1")]
+    [InlineData("zz_existing", "zz_existing")]
+    [InlineData("", "zz_voicepack")]
+    [InlineData("mod", "zz_voicepack")]
+    public void StreamNameValidator_SuggestSuffix_DefaultsToLexicographicYieldPrefix(string input, string expectedSuffix)
+    {
+        Assert.Equal(expectedSuffix, StreamNameValidator.SuggestSuffix(input));
+    }
+
     [Fact]
-    public void BigRepacker_StripsRefManDropsEmptyStubsAndRelocatesCdata()
+    public void BigRepacker_StripsRefManDetoxesNonAudioDropsEmptyStubsAndRelocatesCdata()
     {
         string inBig = Path.Combine(_tempDir, "in_voice.big");
         string outBig = Path.Combine(_tempDir, "out_voice.big");
 
-        byte[] activeManifest = SyntheticManifestBuilder.Build(
+        var activeStream = SyntheticManifestBuilder.BuildStream(
             version: 6,
+            streamChecksum: 0xAABBCCDDu,
             assets:
             [
-                ("AudioFile:Aeva_ConComplete", "src.xml"),
-                ("AudioEvent:Aeva_ConCompleteEvt", "src.xml")
+                new(ManifestBinary.AudioFileTypeId, 1, 0x53C81E47u, 2, "AudioFile:Aeva_ConComplete", "src.xml", [1, 2, 3], [4], [], []),
+                new(0x844D7B9Fu, 9, 0x11223344u, 88, "AudioEvent:Aeva_ConCompleteEvt", "src.xml", [9, 9], [8], [7], [])
             ],
             referencedManifests: [(1, "data\\static.manifest"), (1, "data\\global.manifest")]);
 
@@ -62,35 +74,43 @@ public sealed class RepackAndValidationTests : IDisposable
             (@"data\mod.relo", [0, 0]),
             (@"data\mod.imp", [0, 0]),
             (@"data\mod.str", "STR"u8.ToArray()),
-            (@"data\additionalmaps\mapmetadata_mod.manifest", activeManifest),
-            (@"data\additionalmaps\mapmetadata_mod.bin", [1, 2, 3]),
-            (@"data\additionalmaps\mapmetadata_mod.relo", [4]),
-            (@"data\additionalmaps\mapmetadata_mod.imp", [5]),
-            (@"data\additionalmaps\mapmetadata_mod\cdata\166b084d.53c81e47.00000001.00000002.cdata", [9, 8, 7, 6])
+            (@"data\additionalmaps\mapmetadata_mod.manifest", activeStream.Manifest),
+            (@"data\additionalmaps\mapmetadata_mod.bin", activeStream.Bin),
+            (@"data\additionalmaps\mapmetadata_mod.relo", activeStream.Relo),
+            (@"data\additionalmaps\mapmetadata_mod.imp", activeStream.Imp),
+            (@"data\additionalmaps\mapmetadata_mod\cdata\166b084d.53c81e47.00000001.00000002.cdata", [9, 8, 7, 6]),
+            (@"data\additionalmaps\mapmetadata_mod\cdata\844d7b9f.11223344.00000009.00000058.cdata", [5, 5, 5])
         ]);
 
         var report = BigRepacker.Inspect(inBig);
         Assert.Equal(RepackSeverity.Safe, report.Severity);
         Assert.Single(report.ActiveStreams);
+        Assert.Equal(1, report.ActiveStreams[0].AudioFileCount);
+        Assert.Equal(1, report.ActiveStreams[0].NonAudioFileCount);
         Assert.Single(report.EmptyStubStreams);
         Assert.Contains(@"data\mod.str", report.DroppedOtherFiles);
 
-        var result = BigRepacker.Repack(new BigRepackRequest(inBig, outBig, "00_clean_test"));
+        var result = BigRepacker.Repack(new BigRepackRequest(inBig, outBig, "zz_clean_test"));
         Assert.Equal(5, result.OutputEntryCount);
         Assert.Equal(4, result.DroppedStubFileCount);
         Assert.Equal(2, result.StrippedReferenceCount);
-        Assert.Equal(["mapmetadata_00_clean_test"], result.OutputStreamNames);
+        Assert.Equal(1, result.StrippedNonAudioAssetCount);
+        Assert.Equal(["mapmetadata_zz_clean_test"], result.OutputStreamNames);
 
         using var outFs = File.OpenRead(outBig);
         var outEntries = BigArchive.ReadEntries(outFs);
         Assert.DoesNotContain(outEntries, e => e.Path.StartsWith(@"data\mod.", StringComparison.OrdinalIgnoreCase));
-        Assert.Contains(outEntries, e => e.Path.Equals(@"data\additionalmaps\mapmetadata_00_clean_test\cdata\166b084d.53c81e47.00000001.00000002.cdata", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(outEntries, e => e.Path.Equals(@"data\additionalmaps\mapmetadata_zz_clean_test\cdata\166b084d.53c81e47.00000001.00000002.cdata", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(outEntries, e => e.Path.Contains("844d7b9f", StringComparison.OrdinalIgnoreCase));
 
-        var outManifestEntry = outEntries.Single(e => e.Path.Equals(@"data\additionalmaps\mapmetadata_00_clean_test.manifest", StringComparison.OrdinalIgnoreCase));
+        var outManifestEntry = outEntries.Single(e => e.Path.Equals(@"data\additionalmaps\mapmetadata_zz_clean_test.manifest", StringComparison.OrdinalIgnoreCase));
         var parsedOut = ManifestBinary.Parse(BigArchive.ReadEntryBytes(outFs, outManifestEntry));
         Assert.Equal(0u, parsedOut.Header.ReferencedManifestNameBufferSize);
         Assert.Empty(parsedOut.ReferencedManifests);
-        Assert.Equal(2, parsedOut.Assets.Count);
+        Assert.Single(parsedOut.Assets);
+        Assert.Equal("AudioFile:Aeva_ConComplete", parsedOut.Assets[0].Name);
+
+        Assert.Equal(RepackSeverity.Safe, BigRepacker.Inspect(outBig).Severity);
     }
 
     [Fact]
@@ -122,15 +142,30 @@ public sealed class RepackAndValidationTests : IDisposable
     }
 
     [Fact]
-    public void BigRepacker_AllowsEvaEventWithWarning()
+    public void BigRepacker_DetoxifiesEvaEventByDefaultAndWarnsWhenKept()
     {
         string evaBig = Path.Combine(_tempDir, "eva.big");
         BigArchive.Write(evaBig,
         [
             (@"data\mod.manifest", SyntheticManifestBuilder.Build(6, [("AudioFile:Aeva_UnitLost", "a.xml"), ("EvaEvent:UnitLost", "e.xml")], []))
         ]);
-        var report = BigRepacker.Inspect(evaBig);
-        Assert.Equal(RepackSeverity.Warning, report.Severity);
+
+        // Default pureAudioFileOnly=true: Safe with [自动脱毒]
+        var pureReport = BigRepacker.Inspect(evaBig, pureAudioFileOnly: true);
+        Assert.Equal(RepackSeverity.Safe, pureReport.Severity);
+        Assert.Contains(pureReport.Messages, m => m.StartsWith("[自动脱毒]"));
+
+        // pureAudioFileOnly=false: Warning
+        var keepReport = BigRepacker.Inspect(evaBig, pureAudioFileOnly: false);
+        Assert.Equal(RepackSeverity.Warning, keepReport.Severity);
+
+        // Stream with zero AudioFile entries is blocked in pureAudioFileOnly=true mode
+        string onlyEvaBig = Path.Combine(_tempDir, "only_eva.big");
+        BigArchive.Write(onlyEvaBig,
+        [
+            (@"data\mod.manifest", SyntheticManifestBuilder.Build(6, [("EvaEvent:UnitLost", "e.xml")], []))
+        ]);
+        Assert.Equal(RepackSeverity.Blocked, BigRepacker.Inspect(onlyEvaBig, pureAudioFileOnly: true).Severity);
     }
 
     [Fact]

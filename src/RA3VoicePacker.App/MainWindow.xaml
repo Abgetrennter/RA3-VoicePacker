@@ -116,7 +116,7 @@
             <TabItem Header="  改造现成语音包（无需 SDK）  " Padding="10,6" FontSize="13">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="14">
                     <StackPanel>
-                        <TextBlock Text="适用于改造网上下载的 .big 语音包：自动剔除吞主 Mod 的空壳 mod.* 流、剥离易触发崩溃的外部清单引用，并重命名为独立流名。"
+                        <TextBlock Text="适用于改造网上下载的 .big 语音包：自动剔除吞主 Mod 的空壳 mod.* 流、剥离易触发崩溃的外部清单引用、并默认剥离 AudioEvent/EvaEvent 等易与日冕等加阵营 Mod 冲突的事件定义，仅保留纯 AudioFile 并重命名为独立流名。"
                                    Foreground="{StaticResource TextMutedBrush}"
                                    TextWrapping="Wrap"
                                    Margin="0,0,0,12" />
@@ -174,12 +174,26 @@
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="专属流名称" VerticalAlignment="Center" />
                             <TextBlock Grid.Column="1" Text="mapmetadata_" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" Margin="0,0,2,0" />
-                            <TextBox x:Name="RepackSuffixBox" Grid.Column="2" ToolTip="仅限英文、数字和下划线，禁用 mod/global 等保留名" />
+                            <TextBox x:Name="RepackSuffixBox" Grid.Column="2" ToolTip="仅限英文、数字和下划线，禁用 mod/global 等保留名；zz_ 前缀会在字典序中礼让 Mod 自带配置" />
                             <TextBlock Grid.Column="3"
-                                       Text="（唯一名称，避免与主 Mod 冲突）"
+                                       Text="（唯一名称，zz_ 前缀可避免与 Mod 自带 EVA 抢跑冲突）"
                                        Foreground="{StaticResource TextMutedBrush}"
                                        VerticalAlignment="Center"
                                        Margin="8,0,0,0" />
+                        </Grid>
+
+                        <!-- Pure AudioFile detoxification toggle -->
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="110" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <CheckBox x:Name="PureAudioFileOnlyCheck"
+                                      Grid.Column="1"
+                                      IsChecked="True"
+                                      Content="仅保留纯 AudioFile 资产（推荐：剥离 AudioEvent/EvaEvent，兼容日冕等加阵营 Mod）"
+                                      Checked="OnPureAudioFileOnlyChanged"
+                                      Unchecked="OnPureAudioFileOnlyChanged" />
                         </Grid>
 
                         <!-- Output BIG -->
@@ -305,7 +319,7 @@
                             <ComboBoxItem Content="全部单声道 (48kHz 1ch)" />
                         </ComboBox>
                         <TextBlock Grid.Column="3" Text="专属流名称  mapmetadata_" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" Margin="0,0,2,0" />
-                        <TextBox x:Name="BuildSuffixBox" Grid.Column="5" Text="00_custom_voice" />
+                        <TextBox x:Name="BuildSuffixBox" Grid.Column="5" Text="zz_custom_voice" />
                     </Grid>
 
                     <!-- Output BIG -->
